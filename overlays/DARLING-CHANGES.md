@@ -206,6 +206,67 @@ compared against upstream line by line. Where it adopts a later upstream declara
   and `_$s10Foundation4DataV12mutableBytesSvvpMV`, which only a Mac can confirm. CryptoKit.framework needs these four
   members.
 
+## Predicate
+
+`Predicate`, `PredicateExpressions` (the expression builders and their value types), `PredicateBindings`,
+`StandardPredicateExpression` and `Expression` come from `FoundationEssentials/Predicate` of swift-foundation at
+`swift-6.3.3-RELEASE`: the 33 files below that directory are in `swift-foundation-sources.cmake` and compile as
+upstream ships them. The `#Predicate` and `#Expression` macros are declarations in those files (`#externalMacro`
+in the `FoundationMacros` module); the compiler plugin that expands them belongs to the toolchain, so the dylib
+holds only the runtime code that the expansion calls. These files were left out of the list before, so the overlay
+had no `Predicate` type: a program or framework that names `Predicate<...>` (for example SwiftUI's file import
+metadata) bound `_$s10Foundation9PredicateVMa`, which nothing exported.
+
+Parts that upstream compiles only for Apple's Foundation framework (`FOUNDATION_FRAMEWORK`) stay out, as for the other
+upstream files: the conversion to and from `NSPredicate` and `NSExpression`, the `Codable` archiving of
+`Predicate` (its conformance and the keypath allow list; the expressions stay `Codable`, but `PredicateExpressions.KeyPath`
+throws "not supported" when encoding or decoding), `PredicateEvaluate`
+(`#Predicate` calling another predicate) and `StringCaseInsensitiveCompare`. `Predicate` therefore has no `Codable`
+conformance here. `PredicateExpressions.VariableID` takes its numbers from `LockedState` (already in the list): the
+`Synchronization` branch of `PredicateExpression.swift` is compiled only off Darwin or with the framework flag.
+
+`Foundation/Dictionary.swift` (the `Dictionary` and `NSDictionary` bridging of the 5.4 overlay) is now
+`Foundation/DictionaryBridging.swift`: swiftc names private declarations by file name and refuses two inputs both
+called `Dictionary.swift`, and upstream's `Predicate/Expressions/Dictionary.swift` has to come in. The content is unchanged.
+
+`tests/predicate.swift` evaluates the expansion of `#Predicate` written out through the `PredicateExpressions.build_*`
+builders (one and two inputs), the `Predicate<URL>` that SwiftUI binds, the literals `Predicate.true` and `.false`, `Sequence.filter(_:)` and the expression description.
+
+## Morphology
+
+swift-foundation does not include `Morphology` or `InflectionRule`; `Foundation/Morphology.swift` comes from
+[swiftlang/swift-corelibs-foundation](https://github.com/swiftlang/swift-corelibs-foundation) `Sources/Foundation/Morphology.swift`
+at tag `swift-6.3.3-RELEASE` (`6da8413b9a088eb59badcf0665aa73116db51edf`), Apache License v2.0 with the Runtime Library
+Exception, with its header kept. Four places differ from that file:
+
+- the `NSAttributedString.Key` constants (`morphology`, `inflectionRule`, `inflectionAlternative`, `language`) are
+  omitted, because on macOS they come from Foundation's Objective-C headers rather than the Swift overlay;
+- the internal `CustomPronoun.keyPath(forObjectiveCKey:)` and `value(forObjectiveCKey:)` helpers are omitted (unreferenced
+  without `NSMorphology` bridging, and `value(forObjectiveCKey:)` wrapped `String?` in `Any?`);
+- `CustomPronoun.isSupported(forLanguage:)` takes the primary subtag up to the first `-` or `_` instead of computing
+  `index(_, offsetBy: 2)` up front (upstream traps on `< 2` characters); the tag is supported when that subtag is `en`
+  in any case, and the rest of the tag is not looked at, which is what macOS 26.7.3 answers (it also answers `true`
+  for `"en-"`, `"en_"` and `"en--US"`);
+- `CustomPronoun.validate(forLanguage:)` tests the `String?` form directly (upstream assigns it to `Any?`, wrapping
+  `nil` as non-nil so incomplete pronouns never fail validation, as macOS 26.7.3 does by throwing for them).
+
+Decoding keeps `customPronouns` as written, as in that file and on macOS 26.7.3 (no validation, no lowercasing of the keys).
+
+`Morphology`, `Morphology.CustomPronoun`, `GrammaticalGender`, `PartOfSpeech`, `GrammaticalNumber` and `InflectionRule`
+stay resilient (non-`@frozen`), as in swift-corelibs-foundation, while `FoundationAttributes.swift` ungates `morphology`
+and `@frozen` `MorphologyAttribute` (with its unavailable `Sendable` extension and `name = "NSMorphology"`, matching the
+key string swift-corelibs-foundation uses while `darling-foundation` declares no `NSAttributedString.Key.morphology`).
+`Morphology` does not conform to `_ObjectiveCBridgeable` (avoiding a link dependency on `NSMorphology` across older SDK
+trees): `NSAttributedString(attributedString)` boxes `Morphology` as `__SwiftValue` under `"NSMorphology"`, which
+round-trips back to `AttributedString`, while non-`Morphology` Objective-C values under `"NSMorphology"` throw
+`CocoaError.coderInvalidValue` in scoped conversion and are dropped in unscoped conversion. Not provided: the macOS 14
+properties and `Morphology.Pronoun`, `isUnspecified`, `Morphology.user`, and the `inflect` and `inflectionAlternative`
+attributes (`canInflect` answers `false`).
+
+`tests/morphology.swift` (it also passes against the macOS 26.7.3 Foundation) covers `Morphology` raw values and `Codable` string forms, `CustomPronoun` language
+checks, case-insensitive storage and decoding as written, `InflectionRule`, `AttributedString` and
+`NSAttributedString` conversions, and the `morphology` Markdown extended attribute (including `failurePolicy`).
+
 # How CryptoKit.framework differs from swift-crypto
 
 `CryptoKit.framework` is the `Crypto` module of [apple/swift-crypto](https://github.com/apple/swift-crypto) at tag
