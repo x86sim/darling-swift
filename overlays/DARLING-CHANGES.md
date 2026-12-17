@@ -35,7 +35,9 @@ that says why. To see the difference, diff the file against the checkout, for ex
   `Date+ComponentsFormatStyle.swift` implements `Date.ComponentsFormatStyle` over ICU's measure formatter;
   `AttributedString+Markdown.swift`, `PresentationIntent.swift` and `AttributedString+Localized.swift`
   implement `AttributedString(markdown:)`, the presentation intents and `AttributedString(localized:)` from the
-  public documentation, because swift-foundation does not have them.
+  public documentation, because swift-foundation does not have them. `FileHandle+SeekToEnd.swift` adds the throwing
+  `seekToEnd()` over the NSError-returning methods of Darling's `NSFileHandle`. `JSONDecoder.allowsJSON5` is a
+  stored flag: the parser stays the 5.4 one, so JSON5-only input still fails to parse.
 - **The ICU shim.** `shims/FoundationICU.h` exposes the libicucore headers as the module `_FoundationICU` that
   swift-foundation imports. A header is admitted only when an overlay source calls into it.
 - **The Network shim.** `shims/NetworkOverlayShims.h` is the module `_SwiftNetworkOverlayShims` that the Network
@@ -333,4 +335,14 @@ the differences below are made on a copy in the build directory, so there are no
   `__ARM_FEATURE_AES` nor `__ARM_FEATURE_SHA2`, and BoringSSL's `crypto/cpu_aarch64_apple.cc` stops with `#error`
   without them. The arm64 slice therefore assumes the AES and SHA extensions at run time (SIGILL on a CPU without
   them).
-- **Not in the framework:** `SecureEnclave` and `CorecryptoCurveType`, which swift-crypto does not have.
+- **Added, not from swift-crypto: `overlays/CryptoKit/SecureEnclave.swift`.** swift-crypto has no `SecureEnclave`, and
+  images that Apple ships bind its P256, P384 and Curve25519 signing and key agreement types at load time. The file
+  declares them with no behaviour: `SecureEnclave.isAvailable` is false and every initializer throws
+  `CryptoKitError.underlyingCoreCryptoError(error: -4)` (errSecUnimplemented; INFERRED, Apple documents no error), so no
+  key exists and `signature(for:)` and `sharedSecretFromKeyAgreement(with:)` cannot be reached. The P256 declarations
+  follow the SDK's public CryptoKit.swiftinterface; the rest is inferred from mangled names and carries only what they
+  show (see the header of the file). `LAContext` is imported from the new shim module `_SwiftCryptoKitOverlayShims`
+  (`overlays/shims/CryptoKitOverlayShims.h`), and the framework links Security for the default `accessControl`
+  argument.
+- **Not in the framework:** `CorecryptoCurveType` and the SPI names listed in `README.md` under "What is not provided",
+  which swift-crypto does not have.
