@@ -28,12 +28,37 @@ extension OSLog {
 		self.init(__subsystem: subsystem, category: category)
 	}
 
+	/// Mirrors the OS_LOG_CATEGORY_* constants of the macOS SDK's <os/signpost.h>.
+	@available(macOS 10.14, *)
+	public struct Category: Sendable {
+		public let rawValue: String
+
+		internal init(_ rawValue: String) {
+			self.rawValue = rawValue
+		}
+
+		public static let pointsOfInterest = Category("PointsOfInterest")
+	}
+
+	@available(macOS 10.14, *)
+	public convenience init(subsystem: String, category: Category) {
+		self.init(subsystem: subsystem, category: category.rawValue)
+	}
+
 	// Darling's libsystem_trace has no signpost backend (its signpost entry points abort), so
 	// signposts are reported as disabled and never reach it.
 	public var signpostsEnabled: Bool {
 		return false
 	}
 }
+
+@available(macOS 10.15, *)
+extension OSLog.Category {
+	public static let dynamicTracing = OSLog.Category("DynamicTracing")
+	public static let dynamicStackTracing = OSLog.Category("DynamicStackTracing")
+}
+
+// OSLogIntegerFormatting is in OSLogIntegerFormatting.swift.
 
 extension OSLogType {
 	public static var `default`: OSLogType { return OSLogType(rawValue: 0x00) }
@@ -54,14 +79,31 @@ extension OSSignpostType {
 
 /// Encodes printf-style arguments into the os_log argument buffer:
 /// `[summary][count]` followed by `[type << 4 | privacy][size][bytes...]` per argument.
-internal struct _OSLogArgumentBuffer {
+internal final class _OSLogArgumentBuffer {
 	enum ItemType: UInt8 {
 		case scalar = 0, count = 1, string = 2, pointer = 3, object = 4, wideString = 5, errno = 6
 	}
 
 	var bytes: [UInt8] = [0, 0]
+	private var cStrings: [UnsafeMutablePointer<CChar>] = []
 
-	mutating func append(type: ItemType, privacy: UInt8, size: Int, word: UInt64) {
+	deinit {
+		for string in cStrings {
+			string.deallocate()
+		}
+	}
+
+	private func utf8Pointer(for string: String) -> UInt64 {
+		let copy = string.utf8CString.withUnsafeBufferPointer { source in
+			let copy = UnsafeMutablePointer<CChar>.allocate(capacity: source.count)
+			copy.initialize(from: source.baseAddress!, count: source.count)
+			return copy
+		}
+		cStrings.append(copy)
+		return UInt64(UInt(bitPattern: copy))
+	}
+
+	func append(type: ItemType, privacy: UInt8, size: Int, word: UInt64) {
 		bytes.append(type.rawValue << 4 | privacy)
 		bytes.append(UInt8(size))
 		var value = word
@@ -73,10 +115,18 @@ internal struct _OSLogArgumentBuffer {
 
 	init(format: UnsafePointer<CChar>, arguments: [CVarArg]) {
 		var argumentIndex = 0
-		func nextWord() -> UInt64 {
-			guard argumentIndex < arguments.count else { return 0 }
+		func nextArgument() -> CVarArg? {
+			guard argumentIndex < arguments.count else { return nil }
 			defer { argumentIndex += 1 }
-			return UInt64(bitPattern: Int64(arguments[argumentIndex]._cVarArgEncoding.first ?? 0))
+			return arguments[argumentIndex]
+		}
+
+		func encodedWord(_ argument: CVarArg?) -> UInt64 {
+			UInt64(bitPattern: Int64(argument?._cVarArgEncoding.first ?? 0))
+		}
+
+		func nextWord() -> UInt64 {
+			encodedWord(nextArgument())
 		}
 
 		var p = format
@@ -118,7 +168,16 @@ internal struct _OSLogArgumentBuffer {
 
 			switch p.pointee {
 			case 0x73: // s
-				append(type: .string, privacy: privacy, size: 8, word: nextWord())
+					let argument = nextArgument()
+					// String's vararg encoding is an Objective-C object, while %s
+					// expects a pointer to NUL-terminated UTF-8 bytes.
+					let word: UInt64
+					if let argument, let string = (argument as Any) as? String {
+						word = utf8Pointer(for: string)
+					} else {
+						word = encodedWord(argument)
+					}
+					append(type: .string, privacy: privacy, size: 8, word: word)
 			case 0x53: // S
 				append(type: .wideString, privacy: privacy, size: 8, word: nextWord())
 			case 0x40: // @
@@ -149,7 +208,7 @@ internal func _withCString<R>(_ string: StaticString, _ body: (UnsafePointer<CCh
 internal func _emitLog(_ message: StaticString, dso: UnsafeRawPointer?, log: OSLog, type: OSLogType, arguments: [CVarArg]) {
 	guard log.isEnabled(type: type) else { return }
 	_withCString(message) { format in
-		var buffer = _OSLogArgumentBuffer(format: format, arguments: arguments)
+		let buffer = _OSLogArgumentBuffer(format: format, arguments: arguments)
 		withExtendedLifetime(arguments) {
 			buffer.bytes.withUnsafeMutableBufferPointer { bytes in
 				_darling_os_log_impl(UnsafeMutableRawPointer(mutating: dso), log, type, format, bytes.baseAddress, UInt32(bytes.count))
@@ -295,6 +354,10 @@ public struct OSSignposter {
 		logHandle = OSLog(subsystem: subsystem, category: category)
 	}
 
+	public init(subsystem: String, category: OSLog.Category) {
+		logHandle = OSLog(subsystem: subsystem, category: category)
+	}
+
 	public init(logger: Logger) {
 		logHandle = logger.logObject
 	}
@@ -305,6 +368,10 @@ public struct OSSignposter {
 
 	public init() {
 		logHandle = .disabled
+	}
+
+	public static var disabled: OSSignposter {
+		return OSSignposter(logHandle: .disabled)
 	}
 
 	public var isEnabled: Bool {

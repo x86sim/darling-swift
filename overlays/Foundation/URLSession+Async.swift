@@ -1,70 +1,104 @@
-//===----------------------------------------------------------------------===//
-//
-// This source file is part of the darling-swift project.
-// Licensed under Apache License v2.0 with Runtime Library Exception
-//
-//===----------------------------------------------------------------------===//
-
-// URLSession's async data(for:delegate:) and data(from:delegate:) (macOS 12), written for Darling from Apple's public
-// API documentation on top of the completion-handler data tasks: the task gets DELEGATE as its own delegate, and
-// cancelling the calling Swift task cancels it. Darling's headers give
-// NSURLSessionTask and NSURLSessionTaskDelegate no Swift names; the symbols are the same (they mangle the ObjC names).
+// Copyright (C) 2026 Lubos Dolezel
 
 @_exported import Foundation // Clang module
 
-@available(macOS 12.0, iOS 15.0, watchOS 8.0, tvOS 15.0, *)
+public typealias URLSessionTaskDelegate = NSURLSessionTaskDelegate
+
+@available(macOS 12.0, iOS 15.0, tvOS 15.0, watchOS 8.0, *)
 extension URLSession {
-    /// Loads the data of a request: its body and response.
-    public func data(for request: URLRequest, delegate: NSURLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
-        return try await _data(delegate) { self.dataTask(with: request, completionHandler: $0) }
+    public func data(
+        for request: URLRequest,
+        delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await _data(delegate) { dataTask(with: request, completionHandler: $0) }
     }
 
-    /// Loads the data of a URL: its body and response.
-    public func data(from url: URL, delegate: NSURLSessionTaskDelegate? = nil) async throws -> (Data, URLResponse) {
-        return try await _data(delegate) { self.dataTask(with: url, completionHandler: $0) }
+    public func data(
+        from url: URL,
+        delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await _data(delegate) { dataTask(with: url, completionHandler: $0) }
     }
 
-    private func _data(_ delegate: NSURLSessionTaskDelegate?,
-                       _ make: (@escaping @Sendable (Data?, URLResponse?, Error?) -> Void) -> URLSessionDataTask) async throws -> (Data, URLResponse) {
-        let box = _TaskBox()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<(Data, URLResponse), Error>) in
+    private func _data(
+        _ delegate: (any URLSessionTaskDelegate)?,
+        _ make: (@escaping @Sendable (Data?, URLResponse?, Error?) -> Void) -> URLSessionDataTask
+    ) async throws -> (Data, URLResponse) {
+        let transfer = AsyncURLSessionTransfer()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
                 let task = make { data, response, error in
-                    if let response = response, error == nil {
-                        c.resume(returning: (data ?? Data(), response))
+                    guard transfer.finish() else { return }
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let response {
+                        continuation.resume(returning: (data ?? Data(), response))
                     } else {
-                        c.resume(throwing: error ?? URLError(.unknown))
+                        continuation.resume(throwing: URLError(.unknown))
                     }
                 }
                 task.delegate = delegate
-                box.set(task)
-                task.resume()
+                transfer.start(task)
             }
-        } onCancel: {
-            box.cancel()
-        }
+        }, onCancel: {
+            transfer.cancel()
+        })
     }
 }
 
-/// The task of a request, for cancellation from another thread
-private final class _TaskBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: NSURLSessionTask?
-    private var cancelled = false
+private final class AsyncURLSessionTransfer: @unchecked Sendable {
+    private enum State {
+        case waiting
+        case running(URLSessionDataTask)
+        case cancelled
+        case finished
+    }
 
-    func set(_ t: NSURLSessionTask) {
+    private let lock = NSLock()
+    private var state: State = .waiting
+
+    func start(_ task: URLSessionDataTask) {
         lock.lock()
-        task = t
-        let c = cancelled
+        let previous = state
+        if case .waiting = previous {
+            state = .running(task)
+        }
         lock.unlock()
-        if c { t.cancel() }
+
+        // URLSessionTask serializes resume with cancel. Invoke both outside
+        // the lock because completion can call back into this state.
+        switch previous {
+        case .waiting:
+            task.resume()
+        case .cancelled:
+            task.cancel()
+        case .running, .finished:
+            break
+        }
     }
 
     func cancel() {
         lock.lock()
-        cancelled = true
-        let t = task
+        let previous = state
+        if case .finished = previous {
+            lock.unlock()
+            return
+        }
+        state = .cancelled
         lock.unlock()
-        t?.cancel()
+
+        if case .running(let task) = previous {
+            task.cancel()
+        }
+    }
+
+    func finish() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if case .finished = state {
+            return false
+        }
+        state = .finished
+        return true
     }
 }

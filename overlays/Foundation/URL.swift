@@ -12,22 +12,41 @@
 
 // URL, from release/5.4 stdlib/public/Darwin/Foundation/URL.swift.
 // Darling: NSURL's accessors are methods returning implicitly unwrapped values, resource values, bookmarks and
-// promised items are omitted (Darling's NSURL doesn't implement them), and the path API from newer SDKs (DirectoryHint,
-// init(filePath:directoryHint:relativeTo:), appending(path:directoryHint:), appending(component:directoryHint:),
-// path(percentEncoded:)) is written on top of the NSURL methods and CFURL functions.
+// promised items are omitted (Darling's NSURL doesn't implement them), and the path-appending API from newer SDKs
+// (DirectoryHint, appending(path:directoryHint:), appending(component:directoryHint:), path(percentEncoded:)) is
+// written on top of the NSURL methods and CFURL functions.
 
 @_exported import Foundation // Clang module
 
 public struct URL : ReferenceConvertible, Equatable {
     public typealias ReferenceType = NSURL
-    private var _url: NSURL
+    // A single reference also allows URLs created from file paths to carry their original bytes.
+    // The Objective-C bridge continues to return the underlying NSURL.
+    private var storage: NSObject
+
+    private final class FilePathReference: NSObject {
+        let url: NSURL
+        let originalData: Data
+
+        init(url: NSURL, originalData: Data) {
+            self.url = url
+            self.originalData = originalData
+        }
+    }
+
+    private var _url: NSURL {
+        if let filePath = storage as? FilePathReference {
+            return filePath.url
+        }
+        return storage as! NSURL
+    }
 
     /// Initialize with string.
     ///
     /// Returns `nil` if a `URL` cannot be formed with the string (for example, if the string contains characters that are illegal in a URL, or is an empty string).
     public init?(string: __shared String) {
         guard !string.isEmpty, let inner = NSURL(string: string) else { return nil }
-        _url = URL._converted(from: inner)
+        storage = URL._converted(from: inner)
     }
 
     /// Initialize with string, relative to another URL.
@@ -35,7 +54,7 @@ public struct URL : ReferenceConvertible, Equatable {
     /// Returns `nil` if a `URL` cannot be formed with the string (for example, if the string contains characters that are illegal in a URL, or is an empty string).
     public init?(string: __shared String, relativeTo url: __shared URL?) {
         guard !string.isEmpty, let inner = NSURL(string: string, relativeTo: url) else { return nil }
-        _url = URL._converted(from: inner)
+        storage = URL._converted(from: inner)
     }
 
     /// Initializes a newly created file URL referencing the local file or directory at path.
@@ -43,14 +62,14 @@ public struct URL : ReferenceConvertible, Equatable {
     /// If an empty string is used for the path, then the path is assumed to be ".".
     /// - note: This function avoids an extra file system access to check if the file URL is a directory. You should use it if you know the answer already.
     public init(fileURLWithPath path: __shared String, isDirectory: Bool) {
-        _url = URL._converted(from: NSURL(fileURLWithPath: path.isEmpty ? "." : path, isDirectory: isDirectory))
+        storage = URL.filePathStorage(for: NSURL(fileURLWithPath: path.isEmpty ? "." : path, isDirectory: isDirectory))
     }
 
     /// Initializes a newly created file URL referencing the local file or directory at path.
     ///
     /// If an empty string is used for the path, then the path is assumed to be ".".
     public init(fileURLWithPath path: __shared String) {
-        _url = URL._converted(from: NSURL(fileURLWithPath: path.isEmpty ? "." : path))
+        storage = URL.filePathStorage(for: NSURL(fileURLWithPath: path.isEmpty ? "." : path))
     }
 
     /// Initializes a newly created file URL referencing the local file or directory at path, relative to a base URL.
@@ -71,9 +90,9 @@ public struct URL : ReferenceConvertible, Equatable {
             if !p.hasSuffix("/"), stat(relative.fileSystemRepresentation(), &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
                 relative = fileURL(isDirectory: true)
             }
-            _url = URL._converted(from: relative)
+            storage = URL.filePathStorage(for: relative)
         } else {
-            _url = URL._converted(from: NSURL(fileURLWithPath: p))
+            storage = URL.filePathStorage(for: NSURL(fileURLWithPath: p))
         }
     }
 
@@ -96,6 +115,31 @@ public struct URL : ReferenceConvertible, Equatable {
     /// If `baseURL` is nil, or if the receiver is itself absolute, this is the same as `absoluteString`.
     public var relativeString: String {
         return _url.relativeString() ?? ""
+    }
+
+    private static func filePathStorage(for reference: NSURL) -> NSObject {
+        let url = _converted(from: reference)
+        if let escaped = url.relativeString(), let path = escaped.removingPercentEncoding, path != escaped {
+            return FilePathReference(url: url, originalData: Data(path.utf8))
+        }
+        return url
+    }
+
+    /// Returns the byte representation of the relative URL, preserving its original encoding.
+    @available(macOS 10.11, iOS 9.0, tvOS 9.0, watchOS 2.0, *)
+    public var dataRepresentation: Data {
+        if let filePath = storage as? FilePathReference {
+            return filePath.originalData
+        }
+        let url = unsafeBitCast(_url, to: CFURL.self)
+        let count = CFURLGetBytes(url, nil, 0)
+        guard count > 0 else { return Data(relativeString.utf8) }
+        var result = Data(count: count)
+        let copied = result.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            CFURLGetBytes(url, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+        guard copied == count else { return Data(relativeString.utf8) }
+        return result
     }
 
     /// Returns the base URL.
@@ -381,7 +425,10 @@ public struct URL : ReferenceConvertible, Equatable {
 
     /// Standardizes the path of a file URL. Non-file URLs are unchanged.
     public var standardizedFileURL: URL {
-        guard isFileURL, let result = _url.standardizingPath() else { return self }
+        guard isFileURL, var result = _url.standardizingPath() else { return self }
+        if storage is FilePathReference {
+            result.storage = URL.filePathStorage(for: result._url)
+        }
         return result
     }
 
@@ -420,7 +467,7 @@ public struct URL : ReferenceConvertible, Equatable {
     }
 
     fileprivate init(reference: __shared NSURL) {
-        _url = URL._converted(from: reference).copy() as! NSURL
+        storage = URL._converted(from: reference).copy() as! NSURL
     }
 
     private var reference: NSURL {
@@ -447,6 +494,31 @@ extension URL {
         case checkFileSystem
     }
 
+    /// Creates a file URL using the requested directory hint.
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    public init(filePath path: String, directoryHint: DirectoryHint = .inferFromPath, relativeTo base: URL? = nil) {
+        if path.isEmpty {
+            self.init(fileURLWithPath: ".", isDirectory: true, relativeTo: base)
+            return
+        }
+
+        switch directoryHint {
+        case .isDirectory:
+            self.init(fileURLWithPath: path, isDirectory: true, relativeTo: base)
+        case .notDirectory:
+            self.init(fileURLWithPath: path, isDirectory: false, relativeTo: base)
+        case .checkFileSystem:
+            self.init(fileURLWithPath: path, relativeTo: base)
+        case .inferFromPath:
+            self.init(fileURLWithPath: path, isDirectory: path.hasSuffix("/"), relativeTo: base)
+        }
+    }
+
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    public static var homeDirectory: URL {
+        URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)
+    }
+
     private func _appending(_ component: String, hint: DirectoryHint) -> URL {
         switch hint {
         case .isDirectory:
@@ -455,20 +527,6 @@ extension URL {
             return appendingPathComponent(component, isDirectory: false)
         case .inferFromPath, .checkFileSystem:
             return appendingPathComponent(component, isDirectory: component.hasSuffix("/"))
-        }
-    }
-
-    /// Initializes a file URL with a file path, relative to `base` when the path is relative.
-    public init(filePath path: String, directoryHint: DirectoryHint = .inferFromPath, relativeTo base: URL? = nil) {
-        switch directoryHint {
-        case .isDirectory:
-            self.init(fileURLWithPath: path, isDirectory: true, relativeTo: base)
-        case .notDirectory:
-            self.init(fileURLWithPath: path, isDirectory: false, relativeTo: base)
-        case .inferFromPath:
-            self.init(fileURLWithPath: path, isDirectory: path.hasSuffix("/"), relativeTo: base)
-        case .checkFileSystem:
-            self.init(fileURLWithPath: path, relativeTo: base)
         }
     }
 
@@ -591,7 +649,7 @@ extension URL {
     /// - note: This function avoids an extra file system access to check if the file URL is a directory. You should use it if you know the answer already.
     @available(macOS 10.11, iOS 9.0, *)
     public init(fileURLWithPath path: __shared String, isDirectory: Bool, relativeTo base: __shared URL?) {
-        _url = URL._converted(from: NSURL(fileURLWithPath: path.isEmpty ? "." : path, isDirectory: isDirectory, relativeTo: base))
+        storage = URL.filePathStorage(for: NSURL(fileURLWithPath: path.isEmpty ? "." : path, isDirectory: isDirectory, relativeTo: base))
     }
 
     /// Initializes a newly created URL using the contents of the given data, relative to a base URL.
@@ -604,7 +662,7 @@ extension URL {
     @available(swift, obsoleted: 4.2)
     public init?(resolvingBookmarkData data: __shared Data, options: BookmarkResolutionOptions = [], relativeTo url: __shared URL? = nil, bookmarkDataIsStale: inout Bool) throws {
         var stale : ObjCBool = false
-        _url = URL._converted(from: try NSURL(byResolvingBookmarkData: data, options: options, relativeTo: url, bookmarkDataIsStale: &stale))
+        storage = URL._converted(from: try NSURL(byResolvingBookmarkData: data, options: options, relativeTo: url, bookmarkDataIsStale: &stale))
         bookmarkDataIsStale = stale.boolValue
     }
 
@@ -612,7 +670,7 @@ extension URL {
     @available(swift, introduced: 4.2)
     public init(resolvingBookmarkData data: __shared Data, options: BookmarkResolutionOptions = [], relativeTo url: __shared URL? = nil, bookmarkDataIsStale: inout Bool) throws {
         var stale : ObjCBool = false
-        _url = URL._converted(from: try NSURL(byResolvingBookmarkData: data, options: options, relativeTo: url, bookmarkDataIsStale: &stale))
+        storage = URL._converted(from: try NSURL(byResolvingBookmarkData: data, options: options, relativeTo: url, bookmarkDataIsStale: &stale))
         bookmarkDataIsStale = stale.boolValue
     }
 
@@ -622,7 +680,7 @@ extension URL {
 
     /// Initializes a newly created URL referencing the local file or directory at the file system representation of the path. File system representation is a null-terminated C string with canonical UTF-8 encoding.
     public init(fileURLWithFileSystemRepresentation path: UnsafePointer<Int8>, isDirectory: Bool, relativeTo baseURL: __shared URL?) {
-        _url = URL._converted(from: NSURL.fileURL(withFileSystemRepresentation: path, isDirectory: isDirectory, relativeTo: baseURL) as! NSURL)
+        storage = URL.filePathStorage(for: NSURL.fileURL(withFileSystemRepresentation: path, isDirectory: isDirectory, relativeTo: baseURL) as! NSURL)
     }
 
     /// Returns the data representation of the URL's relativeString. 
@@ -760,3 +818,112 @@ extension URL : _ExpressibleByFileReferenceLiteral {
 }
 
 public typealias _FileReferenceLiteralType = URL
+
+// MARK: - Query item, encoding and cache members of the macOS 13 SDK, written from its public API.
+
+extension URL {
+    /// Creates a URL from `string`, percent-encoding the characters a URL cannot contain when
+    /// `encodingInvalidCharacters` is true; with false it is `init?(string:)`.
+    @available(macOS 14.0, iOS 17.0, watchOS 10.0, tvOS 17.0, *)
+    public init?(string: __shared String, encodingInvalidCharacters: Bool) {
+        guard encodingInvalidCharacters else {
+            // Darling's CF accepts characters such as '[' in a path; macOS 26.1 returns nil for any invalid character.
+            guard URL._encodingInvalidCharacters(string) == string else { return nil }
+            self.init(string: string)
+            return
+        }
+        guard !string.isEmpty, let encoded = URL._encodingInvalidCharacters(string) else { return nil }
+        self.init(string: encoded)
+    }
+
+    /// Percent-encodes, per component, the characters of `string` that are invalid there. The first '#' starts the
+    /// fragment, the first '?' before it the query, and a '%' that does not start an escape is encoded.
+    private static func _encodingInvalidCharacters(_ string: String) -> String? {
+        var rest = Substring(string)
+        var fragment: Substring?
+        var query: Substring?
+        if let hash = rest.firstIndex(of: "#") {
+            fragment = rest[rest.index(after: hash)...]
+            rest = rest[..<hash]
+        }
+        if let mark = rest.firstIndex(of: "?") {
+            query = rest[rest.index(after: mark)...]
+            rest = rest[..<mark]
+        }
+        var scheme = ""
+        var authority = Substring()
+        // RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) before the first ':'.
+        if let colon = rest.firstIndex(of: ":"), let first = rest.first, first.isASCII, first.isLetter,
+           rest[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) }) {
+            scheme = String(rest[...colon])
+            rest = rest[rest.index(after: colon)...]
+        }
+        if rest.hasPrefix("//") {
+            let afterSlashes = rest.index(rest.startIndex, offsetBy: 2)
+            let end = rest[afterSlashes...].firstIndex(of: "/") ?? rest.endIndex
+            authority = rest[afterSlashes..<end]
+            rest = rest[end...]
+            scheme += "//"
+        }
+        var authoritySet = CharacterSet.urlUserAllowed.union(.urlPasswordAllowed).union(.urlHostAllowed)
+        authoritySet.insert(charactersIn: "@:[]")
+        func encode(_ part: Substring, _ set: CharacterSet) -> String? {
+            // Escape a '%' that is not followed by two hex digits, then keep valid escapes as they are.
+            var escaped = ""
+            let chars = Array(part)
+            for (i, c) in chars.enumerated() {
+                let valid = c == "%" && i + 2 < chars.count && chars[i + 1].isASCII && chars[i + 1].isHexDigit && chars[i + 2].isASCII && chars[i + 2].isHexDigit
+                escaped += (c == "%" && !valid) ? "%25" : String(c)
+            }
+            var keep = set
+            keep.insert(charactersIn: "%")
+            return escaped.addingPercentEncoding(withAllowedCharacters: keep)
+        }
+        // ';' is a sub-delim allowed in a path segment (RFC 3986) but missing from urlPathAllowed.
+        var pathSet = CharacterSet.urlPathAllowed
+        pathSet.insert(charactersIn: ";")
+        guard let a = encode(authority, authoritySet), let p = encode(rest, pathSet) else { return nil }
+        var result = scheme + a + p
+        if let query = query {
+            guard let q = encode(query, .urlQueryAllowed) else { return nil }
+            result += "?" + q
+        }
+        if let fragment = fragment {
+            guard let f = encode(fragment, .urlFragmentAllowed) else { return nil }
+            result += "#" + f
+        }
+        return result
+    }
+
+    /// Creates a URL from the bytes of its string, relative to `base`.
+    @available(macOS 10.11, iOS 9.0, *)
+    public init?(dataRepresentation: __shared Data, relativeTo base: __shared URL?, isAbsolute: Bool = false) {
+        guard !dataRepresentation.isEmpty else { return nil }
+        let inner = isAbsolute
+            ? NSURL(absoluteURLWithDataRepresentation: dataRepresentation, relativeTo: base)
+            : NSURL(dataRepresentation: dataRepresentation, relativeTo: base)
+        guard let inner = inner else { return nil }
+        storage = URL._converted(from: inner)
+    }
+
+    /// Returns a URL with `queryItems` appended to its query.
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    public func appending(queryItems: [URLQueryItem]) -> URL {
+        guard !queryItems.isEmpty, var components = URLComponents(url: self, resolvingAgainstBaseURL: true) else {
+            return self
+        }
+        components.queryItems = (components.queryItems ?? []) + queryItems
+        return components.url ?? self
+    }
+
+    /// The directory for temporary files.
+    @available(macOS 13.0, iOS 16.0, tvOS 16.0, watchOS 9.0, *)
+    public static var temporaryDirectory: URL {
+        return URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    }
+
+    /// Removes the cached value for `key`.
+    public mutating func removeCachedResourceValue(forKey key: URLResourceKey) {
+        _url.removeCachedResourceValue(forKey: key)
+    }
+}
