@@ -22,6 +22,10 @@
 
 @_exported import Foundation // Clang module
 
+// From release/5.4 NSStringEncodings.swift (also in swift-foundation's String+Encoding.swift); apps built
+// against current SDKs link this getter.
+public var kCFStringEncodingASCII: CFStringEncoding { return 0x0600 }
+
 extension String {
   public struct Encoding : RawRepresentable {
     public var rawValue: UInt
@@ -222,6 +226,11 @@ extension StringProtocol {
   /// locale.
   public func lowercased(with locale: Locale?) -> String {
     return _ns.lowercaseString(with: locale)
+  }
+
+  /// Applies the requested ICU text transform, returning nil if it cannot be applied.
+  public func applyingTransform(_ transform: StringTransform, reverse: Bool) -> String? {
+    return _ns.applyingTransform(transform, reverse: reverse)
   }
 
   //===--- Comparison -------------------------------------------------------===//
