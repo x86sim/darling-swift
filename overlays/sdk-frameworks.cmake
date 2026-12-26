@@ -23,6 +23,16 @@ add_darling_swift_library(CoreAudio
 	FLAGS ${overlay_shims}
 	LIBRARIES CoreAudio)
 
+# CoreMIDI: the packet and event-list Swift types over MIDIPacket, MIDIPacketList, MIDIEventPacket and MIDIEventList,
+# written for Darling from the documented API. Darling's CoreMIDI headers declare those structures but no Clang
+# module, so overlays/CoreMIDI/shims is the `CoreMIDI` module (Darling's umbrella header, which
+# imports Foundation: declared, for the same reason as CoreMedia).
+add_darling_swift_library(CoreMIDI
+	SOURCES "${OVERLAYS}/CoreMIDI/CoreMIDI.swift" "${OVERLAYS}/CoreMIDI/CoreMIDIEvents.swift"
+	MODULES Foundation Dispatch CoreFoundation ObjectiveC Darwin
+	FLAGS ${overlay_shims} -Xcc -fmodule-map-file=${OVERLAYS}/CoreMIDI/shims/module.modulemap
+	LIBRARIES CoreMIDI Foundation)
+
 # UniformTypeIdentifiers: UTType and UTTagClass over the framework's Objective-C UTType
 # (imported as UTTypeReference through the framework's Clang module and API notes in the SDK). Written for Darling.
 add_darling_swift_library(UniformTypeIdentifiers
@@ -57,8 +67,8 @@ add_darling_swift_library(CoreText
 		-Xcc -fmodule-map-file=${OVERLAYS}/CoreText/shims/module.modulemap
 	LIBRARIES CoreText Foundation)
 
-# The CoreMedia and QuartzCore Clang modules (and the VideoToolbox overlay's imports) reach CoreText and
-# UniformTypeIdentifiers, so their objects autolink those overlays: declared, and defined after them, so that a parallel
+# The CoreMedia Clang module (and the VideoToolbox overlay's imports) reaches CoreText and
+# UniformTypeIdentifiers, so its objects autolink those overlays: declared, and defined after them, so that a parallel
 # clean build links them first.
 # Swift.org 5.0's CoreMedia overlay, adapted to the labels and Boolean
 # type imported from Darling's CoreMedia headers. The CoreMedia Clang module imports Foundation and CoreAudio, so its
@@ -66,14 +76,9 @@ add_darling_swift_library(CoreText
 # build links it after them.
 add_darling_swift_library(CoreMedia
 	SOURCES "${OVERLAYS}/CoreMedia/CMTime.swift" "${OVERLAYS}/CoreMedia/CMTimeRange.swift" "${OVERLAYS}/CoreMedia/CMTimebase.swift"
+		"${OVERLAYS}/CoreMedia/CMObjects.swift"
 	MODULES Foundation CoreAudio CoreText UniformTypeIdentifiers Dispatch CoreFoundation ObjectiveC Darwin
 	LIBRARIES CoreMedia)
-
-add_darling_swift_library(QuartzCore
-	SOURCES "${OVERLAYS}/QuartzCore/QuartzCore.swift"
-	MODULES Foundation CoreGraphics CoreText UniformTypeIdentifiers XPC CoreFoundation Dispatch ObjectiveC Darwin
-	FLAGS ${overlay_shims}
-	LIBRARIES QuartzCore)
 
 add_darling_swift_library(Compression
 	SOURCES "${OVERLAYS}/Compression/Compression.swift"
@@ -147,15 +152,35 @@ if (Metal IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 		LIBRARIES Metal Foundation)
 endif()
 
+# QuartzCore's Clang module reaches CoreText and UniformTypeIdentifiers, and CAMetalLayer.h imports Metal, so when the
+# Metal overlay is built its objects autolink libswiftMetal: declared, and defined after Metal, so that a parallel
+# clean build links it after Metal.
+set(quartzcore_metal)
+if (TARGET swiftMetal)
+	set(quartzcore_metal Metal)
+endif()
+add_darling_swift_library(QuartzCore
+	SOURCES "${OVERLAYS}/QuartzCore/QuartzCore.swift"
+	MODULES Foundation CoreGraphics CoreText UniformTypeIdentifiers XPC ${quartzcore_metal} CoreFoundation Dispatch ObjectiveC Darwin
+	FLAGS ${overlay_shims}
+	LIBRARIES QuartzCore)
+
 # AppKit: the 5.2.2 overlay sources (AppKit.swift, AppKit_FoundationExtensions.swift, NSError.swift, NSEvent.swift,
 # NSGraphics.swift, NSOpenGL.swift), unmodified. They compile against the declarations, API notes and module map of
 # Darling's AppKit headers (nested type names, typed enums, the `__`-prefixed refined functions). AppKit's headers
 # import CoreText and QuartzCore, so its objects autolink libswiftCoreText and libswiftQuartzCore: declared, and after
-# those overlays, so that they are linked and a parallel clean build links it after them.
+# those overlays, so that they are linked and a parallel clean build links it after them. QuartzCore's CAMetalLayer.h
+# imports Metal, so when the Metal overlay is built the objects autolink it as well; without it in MODULES, whether
+# they did depended on whether Metal.swiftmodule happened to exist when AppKit was compiled.
+set(appkit_metal)
+if (TARGET swiftMetal)
+	set(appkit_metal Metal)
+endif()
 file(GLOB APPKIT_OVERLAY_SOURCES "${OVERLAYS}/AppKit/*.swift")
 add_darling_swift_library(AppKit
 	SOURCES ${APPKIT_OVERLAY_SOURCES}
-	MODULES DeveloperToolsSupport Foundation CoreGraphics CoreText QuartzCore Dispatch CoreFoundation ObjectiveC Darwin
+	MODULES DeveloperToolsSupport Foundation CoreGraphics CoreText QuartzCore ${appkit_metal} Dispatch CoreFoundation
+		ObjectiveC Darwin
 	FLAGS ${overlay_shims}
 	LIBRARIES AppKit Foundation)
 
@@ -170,6 +195,7 @@ if (AVFoundation IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 			"${OVERLAYS}/AVFoundation/AVCaptureVideoDataOutput.swift"
 			"${OVERLAYS}/AVFoundation/AVError.swift"
 			"${OVERLAYS}/AVFoundation/AVMetadataObject.swift"
+			"${OVERLAYS}/AVFoundation/AVAsyncProperty.swift"
 			"${OVERLAYS}/AVFoundation/NSValue.swift"
 		MODULES Foundation CoreGraphics CoreMedia CoreAudio CoreText QuartzCore UniformTypeIdentifiers XPC Dispatch CoreFoundation ObjectiveC Darwin
 		WEAK_MODULES Combine
@@ -224,7 +250,7 @@ endif()
 # unmodified; NSManagedObjectContext.swift is described in overlays/README.md. The generic methods call
 # -executeFetchRequest:error: and -countForFetchRequest:error: through overlays/shims/CoreDataOverlayShims.h.
 add_darling_swift_library(CoreData
-	SOURCES "${OVERLAYS}/CoreData/CocoaError.swift" "${OVERLAYS}/CoreData/NSManagedObjectContext.swift"
+	SOURCES "${OVERLAYS}/CoreData/CocoaError.swift" "${OVERLAYS}/CoreData/NSManagedObjectContext.swift" "${OVERLAYS}/CoreData/CoreDataAdditions.swift"
 	MODULES Foundation CoreGraphics Dispatch CoreFoundation ObjectiveC Darwin
 	FLAGS ${overlay_shims}
 	NATIVE_SOURCES "${OVERLAYS}/CoreData/CoreData.mm"
@@ -252,6 +278,7 @@ if (CloudKit IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 				"${OVERLAYS}/CloudKit/CKSubscription_NotificationInfo.swift"
 				"${OVERLAYS}/CloudKit/CKRecordValue.swift"
 				"${OVERLAYS}/CloudKit/DefaultParameters.swift"
+				"${OVERLAYS}/CloudKit/CKResultBlocks.swift"
 			MODULES CoreLocation Foundation CoreGraphics XPC CoreFoundation Dispatch ObjectiveC Darwin
 			WEAK_MODULES Combine
 			FLAGS ${overlay_shims}
@@ -317,7 +344,10 @@ if (DARLING_SWIFT_ACCELERATE_BNNS)
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Convolution.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Curves.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Geometry.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Rotation.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Images.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Shear.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Separable.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_LookupTable.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Compositing.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Histogram.swift"
@@ -357,7 +387,10 @@ else ()
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Convolution.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Curves.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Geometry.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Rotation.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Images.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Shear.swift"
+			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Separable.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_LookupTable.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Compositing.swift"
 			"${OVERLAYS}/Accelerate/vImage_PixelBuffer_Histogram.swift"
@@ -402,3 +435,15 @@ if (DARLING_SCENEKIT_OVERLAY)
 else ()
 	message(STATUS "SceneKit overlay is not built: SCNBoundingVolume.h lacks the NS_REFINED_FOR_SWIFT bounds methods (darlinghq/darling#4615); installing the prebuilt libswiftSceneKit.dylib")
 endif ()
+
+# MetalKit: newMeshes(asset:device:) and the throwing vertex descriptor conversions. Its objects autolink the AppKit
+# overlay, so this block follows it.
+if (MetalKit IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
+	add_darling_swift_library(MetalKit
+		SOURCES "${OVERLAYS}/MetalKit/MetalKit.swift"
+		MODULES AppKit simd QuartzCore DeveloperToolsSupport Foundation CoreGraphics CoreText UniformTypeIdentifiers XPC
+			Dispatch CoreFoundation ObjectiveC Darwin
+		WEAK_MODULES Combine
+		FLAGS ${overlay_shims}
+		LIBRARIES MetalKit ModelIO Metal Foundation)
+endif()

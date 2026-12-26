@@ -477,6 +477,7 @@ if (TARGET swiftObservation)
 	set(osui_native_observation_module Observation)
 	list(APPEND osui_swiftui_flags -DOPENSWIFTUI_DARLING_OBSERVATION)
 endif()
+list(APPEND openswiftui_swift_sources "${OPENSWIFTUI_DIR}/darling/SharedStyles.swift")
 add_darling_swift_library(SwiftUI
 	FRAMEWORK
 	MODULES Logging OpenObservation AttributeGraph OpenAttributeGraphShims OpenRenderBox OpenRenderBoxShims
@@ -518,6 +519,62 @@ add_custom_target(openswiftui DEPENDS swiftSwiftUI OpenSwiftUILogging OpenSwiftU
 # The tests (tests.cmake): the flags a program that imports the module needs are written to openswiftui-test-flags.rsp.
 include("${OPENSWIFTUI_DIR}/tests.cmake")
 
+# The SwiftUI of /System/iOSSupport: the same framework, plus the parts of SwiftUI's interface on UIKit
+# (overlays/SwiftUIUIKit), as part of the module SwiftUI. It is a second binary, not a link to the macOS one: a Mac
+# Catalyst process looks up every system path in /System/iOSSupport first, so it could not re-export the other.
+if (COMPONENT_gui)
+	set(swiftui_uikit_dir "${OPENSWIFTUI_DIR}/../SwiftUIUIKit")
+	set(DARLING_SWIFT_STDLIB_MODULES "${DARLING_SWIFT_SOURCE_DIR}/stdlib-modules")
+	# A type that the OpenSwiftUI being built declares is not declared again: its symbols would be defined twice.
+	set(swiftui_uikit_flags "")
+	foreach(source IN LISTS openswiftui_swift_sources)
+		file(STRINGS "${source}" declaration REGEX "^public struct SearchFieldPlacement[^A-Za-z0-9_]")
+		if (declaration)
+			set(swiftui_uikit_flags -DOPENSWIFTUI_HAS_SEARCH_FIELD_PLACEMENT)
+			break()
+		endif()
+	endforeach()
+	add_darling_swift_object(SwiftUIUIKit
+		SOURCES "${swiftui_uikit_dir}/UIViewRepresentable.swift" "${swiftui_uikit_dir}/Compatibility.swift"
+		MODULES SwiftUI Foundation
+		MODULE_SUBDIR iOSSupport
+		FLAGS -module-abi-name SwiftUI -enable-library-evolution ${osui_swiftui_test_flags} ${swiftui_uikit_flags}
+			-F "${DARLING_SWIFT_SDK}/System/iOSSupport/System/Library/Frameworks"
+			-define-availability "SwiftStdlib 5.7:macOS 13.0")
+
+	osui_stub(UIKit A)
+	get_target_property(swiftui_objects swiftSwiftUI SOURCES)
+	get_target_property(swiftui_link_flags swiftSwiftUI LINK_FLAGS)
+	get_target_property(swiftui_libraries swiftSwiftUI LINK_LIBRARIES)
+	set_source_files_properties(${swiftui_objects} ${SwiftUIUIKit_OBJECT} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+	set(swiftui_ios_root "/System/iOSSupport/System/Library/Frameworks/SwiftUI.framework")
+	set(DYLIB_INSTALL_NAME "${swiftui_ios_root}/Versions/A/SwiftUI")
+	set(DARLING_LIB_ARCHS ${osui_archs})
+	add_darling_library(swiftSwiftUI_iOSSupport SHARED ${swiftui_objects} ${SwiftUIUIKit_OBJECT})
+	# The macOS framework's link flags, which name its install name: this binary has its own.
+	string(REPLACE "-dylib_install_name,/System/Library/" "-dylib_install_name,/System/iOSSupport/System/Library/"
+		swiftui_link_flags "${swiftui_link_flags}")
+	set_target_properties(swiftSwiftUI_iOSSupport PROPERTIES
+		LINKER_LANGUAGE C OUTPUT_NAME "SwiftUI" PREFIX "" SUFFIX ""
+		LINK_FLAGS "${swiftui_link_flags}"
+		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/iOSSupport")
+	target_link_libraries(swiftSwiftUI_iOSSupport ${swiftui_libraries} OpenSwiftUIStubUIKit)
+	add_dependencies(swiftSwiftUI_iOSSupport swiftSwiftUI ${osui_link_dependencies} OpenSwiftUIStubUIKit)
+	reexport(swiftSwiftUI_iOSSupport OpenSwiftUIStubCoreTransferable
+		"${CMAKE_CURRENT_BINARY_DIR}/libopenswiftui-stub-CoreTransferable.dylib")
+	add_dependencies(openswiftui swiftSwiftUI_iOSSupport)
+	# An earlier install may have put a link to the macOS framework here.
+	install(CODE "
+		set(_ios_framework \"\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/libexec/darling${swiftui_ios_root}\")
+		if (IS_SYMLINK \"\${_ios_framework}\")
+			file(REMOVE \"\${_ios_framework}\")
+		endif()
+	")
+	install(TARGETS swiftSwiftUI_iOSSupport DESTINATION "libexec/darling${swiftui_ios_root}/Versions/A")
+	InstallSymlink(A "${CMAKE_INSTALL_PREFIX}/libexec/darling${swiftui_ios_root}/Versions/Current")
+	InstallSymlink("Versions/Current/SwiftUI" "${CMAKE_INSTALL_PREFIX}/libexec/darling${swiftui_ios_root}/SwiftUI")
+endif()
+
 # The macOS SDK exposes Quick Look's SwiftUI modifiers through this separate framework.
 set(quicklook_ui_include "${DARLING_TOP_DIRECTORY}/src/frameworks/Quartz/QuickLookUI/include")
 set(quicklook_ui_header "${quicklook_ui_include}/QuickLookUI/QuickLookUI.h")
@@ -531,6 +588,23 @@ add_darling_swift_library(_QuickLook_SwiftUI
     FLAGS ${osui_swiftui_test_flags} -Xcc "-fmodule-map-file=${quicklook_ui_modulemap}" -Xcc "-I${quicklook_ui_include}"
     LIBRARIES QuickLookUI AppKit Foundation)
 add_dependencies(openswiftui swift_QuickLook_SwiftUI)
+
+# The translationTask modifier of _Translation_SwiftUI. The Translation module is built by darling
+# (src/frameworks/Translation), after this directory, so it is a dependency of the target and not of MODULES.
+if (COMPONENT_gui)
+    add_darling_swift_library(_Translation_SwiftUI
+        FRAMEWORK
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/overlays/TranslationSwiftUI/TranslationTask.swift"
+        MODULES SwiftUI Foundation
+        FLAGS ${osui_swiftui_test_flags}
+        LINK_FLAGS "\"-Wl,-L,${CMAKE_BINARY_DIR}/src/external/swift\""
+        LIBRARIES swiftTranslation)
+    add_dependencies(swift_Translation_SwiftUI swiftTranslation)
+    add_dependencies(openswiftui swift_Translation_SwiftUI)
+    set(translation_ui "System/Library/Frameworks/_Translation_SwiftUI.framework")
+    InstallSymlink("../../../../../${translation_ui}"
+        "${CMAKE_INSTALL_PREFIX}/libexec/darling/System/iOSSupport/System/Library/Frameworks/_Translation_SwiftUI.framework")
+endif()
 
 add_darling_swift_library(TipKit
     FRAMEWORK
@@ -549,3 +623,5 @@ add_darling_swift_library(TipKit
     FLAGS ${osui_swiftui_test_flags}
     LIBRARIES AppKit Foundation)
 add_dependencies(openswiftui swiftTipKit)
+
+include("${OPENSWIFTUI_DIR}/../Charts/charts.cmake")
