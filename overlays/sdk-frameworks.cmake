@@ -19,6 +19,7 @@ add_darling_swift_library(IOKit
 # after both
 add_darling_swift_library(CoreAudio
 	SOURCES "${OVERLAYS}/CoreAudio/CoreAudio.swift" "${OVERLAYS}/CoreAudio/AudioChannelLayout.swift"
+		"${OVERLAYS}/CoreAudio/AudioHardware.swift"
 	MODULES Foundation CoreGraphics Dispatch CoreFoundation ObjectiveC Darwin
 	FLAGS ${overlay_shims}
 	LIBRARIES CoreAudio)
@@ -76,7 +77,7 @@ add_darling_swift_library(CoreText
 # build links it after them.
 add_darling_swift_library(CoreMedia
 	SOURCES "${OVERLAYS}/CoreMedia/CMTime.swift" "${OVERLAYS}/CoreMedia/CMTimeRange.swift" "${OVERLAYS}/CoreMedia/CMTimebase.swift"
-		"${OVERLAYS}/CoreMedia/CMObjects.swift"
+		"${OVERLAYS}/CoreMedia/CMObjects.swift" "${OVERLAYS}/CoreMedia/CMBlockBuffer.swift"
 	MODULES Foundation CoreAudio CoreText UniformTypeIdentifiers Dispatch CoreFoundation ObjectiveC Darwin
 	LIBRARIES CoreMedia)
 
@@ -196,6 +197,7 @@ if (AVFoundation IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 			"${OVERLAYS}/AVFoundation/AVError.swift"
 			"${OVERLAYS}/AVFoundation/AVMetadataObject.swift"
 			"${OVERLAYS}/AVFoundation/AVAsyncProperty.swift"
+			"${OVERLAYS}/AVFoundation/AVAssetExportSession.swift"
 			"${OVERLAYS}/AVFoundation/NSValue.swift"
 		MODULES Foundation CoreGraphics CoreMedia CoreAudio CoreText QuartzCore UniformTypeIdentifiers XPC Dispatch CoreFoundation ObjectiveC Darwin
 		WEAK_MODULES Combine
