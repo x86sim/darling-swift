@@ -77,7 +77,9 @@ add_darling_swift_library(CoreText
 # build links it after them.
 add_darling_swift_library(CoreMedia
 	SOURCES "${OVERLAYS}/CoreMedia/CMTime.swift" "${OVERLAYS}/CoreMedia/CMTimeRange.swift" "${OVERLAYS}/CoreMedia/CMTimebase.swift"
+		"${OVERLAYS}/CoreMedia/CMSampleBuffer.swift"
 		"${OVERLAYS}/CoreMedia/CMObjects.swift" "${OVERLAYS}/CoreMedia/CMBlockBuffer.swift"
+		"${OVERLAYS}/CoreMedia/CMFormatDescription.swift"
 	MODULES Foundation CoreAudio CoreText UniformTypeIdentifiers Dispatch CoreFoundation ObjectiveC Darwin
 	LIBRARIES CoreMedia)
 
@@ -113,10 +115,15 @@ if (Contacts IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 		LIBRARIES Contacts Foundation)
 endif()
 
-# CoreLocation: CLLocationCoordinate2D bridging to NSValue. NSValue.swift is expanded from the gyb source.
+# CoreLocation: CLLocationCoordinate2D bridging to NSValue. NSValue.swift is expanded from the gyb source. The other files are
+# written for Darling (CoreLocation/README.md).
 if (CoreLocation IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 	add_darling_swift_library(CoreLocation
 		SOURCES "${OVERLAYS}/CoreLocation/CLError.swift" "${OVERLAYS}/CoreLocation/NSValue.swift"
+			"${OVERLAYS}/CoreLocation/LocationFeed.swift"
+			"${OVERLAYS}/CoreLocation/CLLocationUpdate.swift"
+			"${OVERLAYS}/CoreLocation/CLServiceSession.swift"
+			"${OVERLAYS}/CoreLocation/CLHistoricalPlaceContext.swift"
 		MODULES Foundation CoreGraphics XPC Dispatch CoreFoundation ObjectiveC Darwin
 		WEAK_MODULES Combine
 		FLAGS ${overlay_shims}
@@ -234,6 +241,8 @@ if (Vision IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 		WEAK_MODULES Combine
 		FLAGS ${overlay_shims}
 		LIBRARIES Vision Foundation)
+	# The SDK's headers import simd, whose overlay the compile takes only if it is built by then.
+	add_dependencies(swiftVision swiftsimd)
 endif()
 
 # GLKit: subscripts of the vector, matrix and quaternion unions. GLKMath.swift is expanded from the gyb source.
@@ -244,6 +253,7 @@ if (GLKit IN_LIST DARLING_SWIFT_SDK_OVERLAYS)
 		WEAK_MODULES Combine
 		FLAGS ${overlay_shims}
 		LIBRARIES GLKit Foundation)
+	add_dependencies(swiftGLKit swiftsimd)
 endif()
 
 # CoreData: NSManagedObjectContext.fetch(_:) and count(for:) for NSFetchRequest<T> (typed results), the CocoaError
@@ -414,6 +424,10 @@ else ()
 		FLAGS ${overlay_shims}
 		LIBRARIES Accelerate CoreVideo)
 endif ()
+# The frameworks under Accelerate import these, and a compile takes an overlay only if it is built by then.
+if (TARGET swiftAccelerate)
+	add_dependencies(swiftAccelerate swiftsimd swiftFoundation swiftCoreText swiftUniformTypeIdentifiers)
+endif()
 
 # SceneKit: the SCNVector3/SCNVector4/CATransform3D conversions and SCNBoundingVolume's bounds, adapted for Darling from
 # Apple's SceneKit overlay (overlays/SceneKit). It re-exports the SceneKit Clang module and calls the refined

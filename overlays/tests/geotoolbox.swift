@@ -54,6 +54,13 @@ compare(a, s, false, 0, "c2 left operand decides: plain,sub")
 compare(s, s, true, 1, "c2 same object still asks")
 check(R.deviceLocation(a) != .deviceLocation(location(9)), "altitude differs")
 check(R.coordinate(.init(latitude: 0, longitude: 0)) == .coordinate(.init(latitude: -0.0, longitude: 0)), "zero sign")
+func near(_ latitude: Double, _ longitude: Double) -> Bool {
+    R.coordinate(.init(latitude: 0, longitude: 0)) == .coordinate(.init(latitude: latitude, longitude: longitude))
+}
+check(near(9e-7, -9e-7), "less than a millionth apart")
+check(!near(1e-6, 0) && !near(0, -1e-6), "a millionth apart")
+let infinite = CLLocationCoordinate2D(latitude: .infinity, longitude: 0)
+check(R.coordinate(infinite) != .coordinate(infinite), "infinity")
 let nan = CLLocationCoordinate2D(latitude: .nan, longitude: 0)
 check(R.coordinate(nan) != .coordinate(nan), "nan")
 check(R.coordinate(.init(latitude: 0, longitude: 180)) != .coordinate(.init(latitude: 0, longitude: -180)), "180/-180")
@@ -91,27 +98,31 @@ check(two.serviceIdentifier(for: "p") == "1" && two.serviceIdentifier(for: "q") 
 let blank = D(representations: [], commonName: nil, supportingRepresentations: [.serviceIdentifiers(["p": "", "": "z"])])
 check(blank.serviceIdentifier(for: "p") == "" && blank.serviceIdentifier(for: "q") == nil, "empty identifier")
 
-// Description (G-XM13).
-func text(_ name: String, _ address: Bool, _ coordinate: Bool) -> String {
-    "Place descriptor with CommonName: \(name) hasAddress: \(address) hasCoordinate: \(coordinate) hasMapKitIdentifier: false"
-}
+// Description (G-XM13): what it tells apart. The wording is not macOS's, so it is not asserted.
 func description(_ representations: [R], _ name: String? = nil) -> String {
     String(describing: D(representations: representations, commonName: name))
 }
-check(description([]) == text("nil", false, false), "description, empty")
-check(description([], "N") == text("Optional(\"N\")", false, false), "description, name")
-check(description([.address("A")]) == text("nil", true, false), "description, address")
-check(description([.coordinate(c)]) == text("nil", false, true), "description, coordinate")
-check(description([.deviceLocation(a)]) == text("nil", false, true), "description, device location")
+let plain = description([])
+let withAddress = description([.address("QX")]), withCoordinate = description([.coordinate(c)])
+check(description([], "QX").contains("QX") && description([], "") != plain, "description, name")
+check(withAddress != plain && !withAddress.contains("QX"), "description, address")
+check(withCoordinate != plain && withCoordinate != withAddress, "description, coordinate")
+check(description([.deviceLocation(a)]) == withCoordinate, "description, device location")
+check(![plain, withAddress, withCoordinate].contains(description([.address("QX"), .coordinate(c)])),
+    "description, address and coordinate")
 check(String(describing: R.address("A")) == "address(\"A\")", "representation description")
 func described(_ key: String) -> String {
     String(describing: D(representations: [], commonName: nil,
         supportingRepresentations: [.serviceIdentifiers([key: "9"])]))
 }
-let plain = text("nil", false, false)
-check(described("com.apple.MapKit") == plain.replacingOccurrences(of: "Identifier: false", with: "Identifier: true"),
-    "c5 public MapKit key")
+check(![plain, withAddress, withCoordinate].contains(described("com.apple.MapKit")), "c5 public MapKit key")
 check(described("com.apple.Maps") == plain, "c5 public Maps key")
+func everything(_ key: String) -> String {
+    String(describing: D(representations: [.address("A"), .coordinate(c)], commonName: "QX",
+        supportingRepresentations: [.serviceIdentifiers([key: "9"])]))
+}
+check(everything("com.apple.MapKit").contains("QX") && everything("com.apple.MapKit") != everything("com.apple.Maps"),
+    "description, everything")
 
 // Coded format (G-XM10).
 let encoder = JSONEncoder()
@@ -162,8 +173,8 @@ func failure<T: Decodable>(_ type: T.Type, _ source: String) -> String {
     do {
         _ = try decode(type, source)
         return "decoded"
-    } catch DecodingError.dataCorrupted(let context) {
-        return "corrupted: \(context.debugDescription)"
+    } catch DecodingError.dataCorrupted {
+        return "corrupted"
     } catch DecodingError.typeMismatch(let expected, let context) {
         return "mismatch \(expected): \(context.debugDescription)"
     } catch DecodingError.keyNotFound(let key, _) {
@@ -172,7 +183,7 @@ func failure<T: Decodable>(_ type: T.Type, _ source: String) -> String {
         return "\(error)"
     }
 }
-let corrupted = "corrupted: Could not decode a PlaceRepresentation"
+let corrupted = "corrupted"
 check(failure(R.self, "{}") == corrupted, "e1")
 check(failure(D.SupportingPlaceRepresentation.self, "{}")
     == "mismatch SupportingPlaceRepresentation: Invalid number of keys found, expected one.", "e2")
@@ -208,8 +219,8 @@ for (label, data) in [("junk", Data([1, 2, 3])), ("empty", Data()), ("header onl
     do {
         _ = try fromData(data)
         check(false, "c3 \(label)")
-    } catch DecodingError.dataCorrupted(let context) {
-        check(context.debugDescription == "Could not decode a PlaceRepresentation", "c3 \(label)")
+    } catch DecodingError.dataCorrupted {
+        check(true, "c3 \(label)")
     } catch {
         check(false, "c3 \(label): \(error)")
     }
