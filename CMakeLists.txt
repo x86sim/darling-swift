@@ -231,6 +231,12 @@ if (SWIFT_TOOLCHAIN_FOUND)
 		FLAGS ${overlay_shims}
 		LIBRARIES Foundation)
 
+	# FeedbackService.framework (private): what Photos, Reminders and Feedback's signatures name. Before Feedback,
+	# which links it.
+	add_darling_swift_library(FeedbackService
+		PRIVATE_FRAMEWORK
+		SOURCES "${OVERLAYS}/FeedbackService/FeedbackService.swift")
+
 	include(overlays/sdk-frameworks.cmake)
 	include(overlays/CoreMediaIO/coremediaio.cmake)
 	include(overlays/RelevanceKit/relevancekit.cmake)
@@ -246,10 +252,15 @@ if (SWIFT_TOOLCHAIN_FOUND)
 	include(overlays/MLCompute/mlcompute.cmake)
 	include(overlays/XCTest/xctest.cmake)
 
+	# AppState.framework (private): the store app state of App Store and Games (see overlays/AppState).
+	add_darling_swift_library(AppState
+		PRIVATE_FRAMEWORK
+		SOURCES "${OVERLAYS}/AppState/AppState.swift")
+
 	add_darling_swift_library(Feedback
 		PRIVATE_FRAMEWORK
-		SOURCES "${OVERLAYS}/Feedback/Feedback.swift"
-		MODULES AppKit Foundation
+		SOURCES "${OVERLAYS}/Feedback/Feedback.swift" "${OVERLAYS}/Feedback/FeedbackEvaluation.swift"
+		MODULES FeedbackService AppKit Foundation
 		LIBRARIES AppKit Foundation
 	)
 
@@ -261,6 +272,11 @@ if (SWIFT_TOOLCHAIN_FOUND)
 		FLAGS ${overlay_shims}
 			-Xcc -fmodule-map-file=${OVERLAYS}/UniversalHID/shims/module.modulemap
 		LIBRARIES Foundation IOKit)
+
+	# TeaDB.framework (private): the names that Stocks and Weather bind from their SQLite layer (see overlays/TeaDB).
+	add_darling_swift_library(TeaDB
+		PRIVATE_FRAMEWORK
+		SOURCES "${OVERLAYS}/TeaDB/TeaDB.swift")
 
 	# ArgumentParserInternal.framework (private): apple/swift-argument-parser (Apache-2.0 with Runtime Library
 	# Exception) at the release of the src/external/swift-argument-parser submodule, compiled under the module name
@@ -313,6 +329,24 @@ if (SWIFT_TOOLCHAIN_FOUND)
 		FLAGS ${overlay_shims}
 		LIBRARIES Foundation)
 
+	# ModelCatalog.framework (private): no model, but real types for Xcode's IDELanguageModelKit.
+	add_darling_swift_library(ModelCatalog
+		PRIVATE_FRAMEWORK
+		SOURCES "${OVERLAYS}/ModelCatalog/ModelCatalog.swift"
+		MODULES CoreFoundation Dispatch ObjectiveC Darwin
+		FLAGS ${overlay_shims}
+		LINK_FLAGS -Wl,-current_version,218.25)
+
+	# MLModelSpecification.framework (private): the Core ML model format as Swift values, for Xcode's MPSToolsUI.
+	add_darling_swift_library(MLModelSpecification
+		PRIVATE_FRAMEWORK
+		SOURCES "${OVERLAYS}/MLModelSpecification/MLModelSpecification.swift"
+			"${OVERLAYS}/MLModelSpecification/FeatureTypes.swift"
+			"${OVERLAYS}/MLModelSpecification/MLProgram.swift"
+		MODULES os Foundation XPC CoreFoundation Dispatch ObjectiveC Darwin
+		FLAGS ${overlay_shims}
+		LIBRARIES Foundation)
+
 	# CoreDevice uses the XPC coding utilities from Mercury's private framework.
 	set(mercury_remote_flags)
 	set(mercury_remote_libraries)
@@ -357,13 +391,19 @@ if (SWIFT_TOOLCHAIN_FOUND)
 
 	# GroupActivities.framework: the public API shape of SharePlay's framework, answering as a device that is not
 	# in a FaceTime call (see overlays/README.md).
+	# The provider types take CloudKit classes, so when the CloudKit overlay is built the objects autolink it and the
+	# CoreLocation overlay: declared, so that the result does not depend on the build order.
+	set(groupactivities_cloudkit)
+	if (TARGET swiftCloudKit)
+		set(groupactivities_cloudkit CloudKit CoreLocation)
+	endif()
 	add_darling_swift_library(GroupActivities
 		FRAMEWORK
 		SOURCES "${OVERLAYS}/GroupActivities/Sources/GroupActivities.swift"
-		MODULES Combine Foundation Dispatch CoreFoundation ObjectiveC Darwin
+		MODULES Combine ${groupactivities_cloudkit} Foundation Dispatch CoreFoundation ObjectiveC Darwin
 		FLAGS ${overlay_shims}
 			-Xcc -I${DARLING_TOP_DIRECTORY}/src/frameworks/CoreServices/include
-		LIBRARIES Foundation)
+		LIBRARIES Foundation CloudKit)
 
 	include(overlays/TabularData/tabulardata.cmake)
 
