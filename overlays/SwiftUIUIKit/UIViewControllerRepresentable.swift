@@ -138,8 +138,7 @@ func mountController<R: UIViewControllerRepresentable>(
 	)
 }
 
-// GUESS: only a representable is shown; other content draws nothing. Sizes are proposed to the content as
-// UIHostingController proposes them, so a very large one counts as unspecified.
+// Sizes are proposed to the content as UIHostingController proposes them, so a very large one counts as unspecified.
 @preconcurrency @MainActor
 open class _UIHostingView<Content: View>: UIView {
 	private var mounted: MountedView?
@@ -149,6 +148,7 @@ open class _UIHostingView<Content: View>: UIView {
 	}
 
 	public var safeAreaRegions: SafeAreaRegions = .all
+	// GUESS: ignored. A change of the drawn content's size always invalidates, as if this were true.
 	public var invalidatesIntrinsicContentSizeOnIdealSizeChange: Bool = false
 
 	public required init(rootView: Content) {
@@ -162,11 +162,46 @@ open class _UIHostingView<Content: View>: UIView {
 		return nil
 	}
 
+	open override var intrinsicContentSize: CGSize {
+		mounted?.intrinsicContentSize?() ?? super.intrinsicContentSize
+	}
+
 	open override func sizeThatFits(_ size: CGSize) -> CGSize {
 		if let mounted {
 			return mounted.sizeThatFits(size)
 		}
 		return super.sizeThatFits(size)
+	}
+
+	private var input: DrawnInputView? { mounted?.view as? DrawnInputView }
+
+	open override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+		if input?.began(touches, on: self) != true {
+			super.touchesBegan(touches, with: event)
+		}
+	}
+
+	open override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+		if input?.moved(touches) != true {
+			super.touchesMoved(touches, with: event)
+		}
+	}
+
+	open override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+		if input?.ended(touches) != true {
+			super.touchesEnded(touches, with: event)
+		}
+	}
+
+	open override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+		if input?.cancelled(touches) != true {
+			super.touchesCancelled(touches, with: event)
+		}
+	}
+
+	// Darling's own, asked when a drag starts under the toolbar: false lets it move the window.
+	@objc(_darlingFollowsTouch:) func _darlingFollowsTouch(_ touch: UITouch) -> Bool {
+		input?.follows(touch) == true
 	}
 
 	deinit {
